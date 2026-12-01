@@ -1,0 +1,33 @@
+---
+title: "Serious and fatal road collisions in Leicestershire, 2021–2025"
+subtitle: "Interactive map accompanying the GY7413 CW2 report (student 259053393)"
+format:
+  html:
+    embed-resources: true
+    page-layout: full
+    theme: cosmo
+execute:
+  echo: false
+  warning: false
+  message: false
+---
+
+```{r}
+#| label: build
+library(sf)
+source("R/prepare_data.R")
+source("R/interactive_map.R")
+districts <- st_read("DATA/boundaries/leicestershire_districts_dec2024_bgc.geojson", quiet = TRUE)
+n_ksi <- nrow(ksi_map_points(collisions))
+```
+
+**How to use.** Each dot is one of the `r format(n_ksi, big.mark = ",")` collisions in the Leicestershire police-force area in which someone was killed (dark brown) or seriously injured (orange). Tick one or more boxes under **Year**, **road user** or **speed limit** to show only those collisions; when no box in a group is ticked, that group is not filtered. Click a dot to see its details, and use the + and − buttons or the mouse wheel to zoom. The grey lines are district boundaries.
+
+```{r}
+#| label: map
+build_ksi_map(collisions, districts)
+```
+
+**Notes.** Severity is as recorded by police. Leicestershire switched to an injury-based recording system in January 2024, which records more injuries as serious, so 2024 and 2025 show more dots partly because of that change rather than more severe collisions (see the report). Locations are as recorded by police and may be approximate, so a dot marks the area of a collision, not an exact spot. To protect privacy, details show month and year only, not exact dates or times. The background map tiles need an internet connection. The map is mouse-driven and is not fully accessible with a keyboard or screen reader; the report gives the same evidence in static form (its Figure 4 map and text).
+
+Data: Department for Transport STATS19 road safety open data, 2021–2025 (Open Government Licence v3.0). Boundaries: Office for National Statistics, Local Authority Districts (December 2024) BGC, contains OS data © Crown copyright and database right. Base map tiles © Esri (World Gray Canvas; sources: Esri, DeLorme, NAVTEQ).

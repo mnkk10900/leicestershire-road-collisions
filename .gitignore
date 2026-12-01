@@ -1,0 +1,14 @@
+# R and RStudio
+.RData
+.Rhistory
+.Rproj.user/
+
+# macOS
+.DS_Store
+
+# Quarto build files
+.quarto/
+*_files/
+
+# STATS19 data (about 250 MB): R/prepare_data.R downloads these from DfT on the first run
+DATA/*.csv

@@ -1,0 +1,857 @@
+---
+title: "When, Where and for Whom?"
+subtitle: "Why injury road collisions in Leicestershire are more severe, 2021–2025 (GY7413 CW2 Visual Analytics Project)"
+author: "259053393"
+date: last-modified
+date-format: "D MMMM YYYY"
+bibliography: references.bib
+link-citations: true
+format:
+  html:
+    toc: true
+    toc-depth: 2
+    number-sections: true
+    code-fold: true
+    code-summary: "Show code"
+    code-tools: true
+    embed-resources: true
+    theme: cosmo
+    fig-width: 7.5
+    fig-height: 4.5
+    fig-dpi: 150
+    fig-cap-location: top
+    tbl-cap-location: top
+  pdf:
+    toc: true
+    number-sections: true
+    colorlinks: true
+    geometry: margin=2.3cm
+    fig-pos: "H"
+    fig-width: 7
+    fig-height: 4.3
+    fig-format: png
+    fig-dpi: 300
+    fig-cap-location: top
+    tbl-cap-location: top
+    mainfont: "Times New Roman"
+    include-in-header:
+      text: |
+        \usepackage{needspace}
+    echo: false
+execute:
+  warning: false
+  message: false
+editor: visual
+---
+
+```{r}
+#| label: setup
+#| code-summary: "Packages, palette, theme and helpers"
+
+library(tidyverse)  # data wrangling and ggplot2
+library(scales)     # percentage labels
+library(patchwork)  # multi-panel figures
+library(ggrepel)    # non-overlapping labels
+library(sf)         # spatial data
+library(tidylo)     # weighted log odds
+
+# Colour meanings carried over from CW1 (Okabe and Ito 2008): blue is
+# Leicestershire, greys are comparisons, orange is killed or seriously injured.
+pal <- c(leics = "#0072B2", context = "grey55", london = "grey15", ksi = "#D55E00", fatal = "#7A2E00")
+area_colours <- c(Leicestershire = pal[["leics"]], `Rest of GB excl. London` = pal[["context"]],
+                  London = pal[["london"]])
+area_shapes  <- c(Leicestershire = 16, `Rest of GB excl. London` = 1, London = 2)
+
+theme_set(
+  theme_minimal(base_size = 10) +
+    theme(
+      plot.title = element_text(face = "bold", size = rel(1.05)),
+      plot.title.position = "plot",
+      plot.subtitle = element_text(colour = "grey25"),
+      plot.caption = element_text(colour = "grey40", hjust = 0, size = rel(0.8)),
+      plot.caption.position = "plot",
+      panel.grid.minor = element_blank(),
+      legend.position = "top",
+      legend.justification = "left",
+      strip.text = element_text(face = "bold", hjust = 0)
+    )
+)
+
+pct <- function(x, acc = 1) percent(x, accuracy = acc)
+pts <- function(x, acc = 0.1) number(100 * x, accuracy = acc)   # percentage points
+source_note <- "Source: DfT STATS19 road safety open data, 2021-2025."
+
+# Wilson score interval for a proportion (Wilson 1927), reused from CW1. Applied
+# to adjusted KSI counts it is an approximation (see Methods).
+wilson <- function(x, n, z = qnorm(0.975)) {
+  p <- x / n
+  centre <- (p + z^2 / (2 * n)) / (1 + z^2 / n)
+  half <- z * sqrt(p * (1 - p) / n + z^2 / (4 * n^2)) / (1 + z^2 / n)
+  tibble(p = p, lo = centre - half, hi = centre + half)
+}
+```
+
+```{r}
+#| label: data
+#| file: R/prepare_data.R
+#| code-summary: "R/prepare_data.R: read and decode the 2021-2025 tables"
+```
+
+```{r}
+#| label: data-interactive
+#| include: false
+# When running chunks one by one in RStudio, the file: chunk above does not run,
+# so load the data here. When rendering it has already run, so this is skipped.
+if (!exists("collisions_raw")) source("R/prepare_data.R")
+```
+
+# Introduction and analytical questions
+
+My CW1 report [@cw1report2026] found that 31.5% of injury collisions in the Leicestershire police-force area in 2025 killed or seriously injured someone (KSI), against an adjusted 26.7% in the rest of Great Britain (GB), and that motorcyclists were the clearest local outlier. One year cannot show whether such a gap is stable. CW1 also used a single national benchmark, examined one factor at a time and had no map. This project extends that analysis to five years and asks:
+
+> Is Leicestershire's higher collision severity a persistent pattern, and when, where and for whom is it concentrated?
+
+Four related questions structure the investigation:
+
+1.  **When:** has the gap persisted from 2021 to 2025, including through the county's 2024 change of recording system? (@fig-timeseries)
+2.  **Compared with what:** how much of the gap reflects the choice of benchmark, and how much remains after accounting for road environment and road users together? (@fig-gap)
+3.  **Where:** where in the county are collisions most numerous, and where are they most severe? (@fig-map, @fig-interactive)
+4.  **For whom:** why are motorcyclists so often seriously hurt, and do when and what they ride explain it? (@fig-when, @fig-text, @fig-engine)
+
+As in CW1, the outcome is severity once a reported collision has happened, not the risk of a collision, which would need traffic data (@sec-reflection). The code lookups, Wilson interval helper and colour scheme are reused from CW1 and acknowledged in the code; the five-year series, recording-change analysis, benchmark comparison, regression, maps, text analysis and interactive map are new.
+
+# Data: provenance, structure and preparation
+
+## Provenance and structure
+
+```{=latex}
+\needspace{9\baselineskip}
+```
+
+```{r}
+#| label: tbl-structure
+#| tbl-cap: "STATS19 tables used, 2021–2025"
+
+leics_ids <- collisions$collision_index[collisions$leics]
+tibble(
+  Table = c("Collision", "Vehicle", "Casualty"),
+  `One row per` = c("reported injury collision", "vehicle involved", "person injured"),
+  `Rows, Great Britain` = c(nrow(collisions_raw), nrow(vehicles_raw), nrow(casualties_raw)),
+  `Rows, Leicestershire` = c(length(leics_ids), sum(vehicles_raw$collision_index %in% leics_ids),
+                             sum(casualties$leics)),
+  `Columns used` = c(ncol(collisions_raw), ncol(vehicles_raw), ncol(casualties_raw))
+) |>
+  knitr::kable(format.args = list(big.mark = ","))
+```
+
+The data are the Department for Transport's STATS19 open data for 2021–2025 [@dft2026], the official record of personal-injury road collisions reported to police in GB, published under the Open Government Licence. Each year has three tables linked by `collision_index` (@tbl-structure). District boundaries for the maps come from the Office for National Statistics [-@ons2025lad].
+
+```{=latex}
+\needspace{12\baselineskip}
+```
+
+## Preparation
+
+```{r}
+#| label: tbl-checks
+#| tbl-cap: "Integrity checks"
+
+tibble(
+  Check = c("Duplicate collision identifiers", "Casualty records with no matching collision",
+            "Collision dates outside 2021–2025", "Leicestershire collisions without coordinates",
+            "Leicestershire-force collisions outside the county's districts"),
+  Count = c(sum(duplicated(collisions_raw$collision_index)),
+            nrow(anti_join(casualties_raw, collisions_raw, by = "collision_index")),
+            sum(!year(collisions$date) %in% years),
+            sum(collisions$leics & is.na(collisions$easting)),
+            sum(collisions$leics & is.na(collisions$district)))
+) |>
+  knitr::kable()
+```
+
+The script `R/prepare_data.R` reads the fifteen files, downloading any that are missing, and keeps only the columns used. It decodes numeric codes with lookups checked against the schema in the `stats19` R package and sets missing or unknown codes to `NA`. It also derives collision-level flags (motorcycle, cycle or pedestrian involved; most vulnerable road user hurt), separates London (Metropolitan and City of London forces) from the rest of GB, and links each motorcyclist casualty to the make and model of the motorcycle they were on. The same script feeds this report and the standalone interactive map, so both use identical data. The integrity checks in @tbl-checks found no structural errors; the single collision recorded by Leicestershire Police outside the county is excluded from the maps.
+
+## Two data-quality issues that shape the analysis
+
+```{r}
+#| label: fig-quality
+#| fig-cap: "Data quality: (A) injury-based recording by year, (B) completeness of motorcycle make/model text"
+#| fig-alt: "Two panels. Panel A is a line chart of the share of collisions flagged as recorded by an injury-based system from 2021 to 2025. Leicestershire is at zero until 2023 and jumps to almost 100% in 2024 and 2025; the rest of Great Britain outside London rises gradually from about 65% to about 85%. Panel B is a stacked horizontal bar chart of motorcyclist casualties by the status of the make and model text: usable for 53% in Leicestershire, 65% in the rest of Great Britain outside London and 86% in London, with most of the rest missing."
+#| fig-height: 3.3
+
+# London is left out of panel A: the open-data flag marks the Metropolitan
+# Police as injury-based only from 2025, although DfT treats its COPA system
+# as injury-based for earlier years and does not adjust its records.
+inj_year <- collisions |>
+  filter(area != "London") |>
+  group_by(area, year) |>
+  summarise(injury_based = mean(injury_based), .groups = "drop")
+
+p_inj <- ggplot(inj_year, aes(year, injury_based, colour = area, shape = area)) +
+  geom_line(linewidth = 0.8) +
+  geom_point(size = 2.2, stroke = 1, fill = "white") +
+  annotate("text", x = 2022, y = 0.08, label = "Leicestershire", size = 2.9,
+           colour = pal[["leics"]], fontface = "bold") +
+  annotate("text", x = 2021, y = 0.86, label = "Rest of GB\nexcl. London", hjust = 0, size = 2.9,
+           colour = "grey40", fontface = "bold", lineheight = 0.9) +
+  scale_colour_manual(values = area_colours, guide = "none") +
+  scale_shape_manual(values = area_shapes, guide = "none") +
+  scale_y_continuous(labels = percent, limits = c(0, 1)) +
+  labs(subtitle = "A. Injury-based recording", x = NULL, y = NULL)
+
+status_levels <- c("Usable", "Make only", "Redacted", "Missing")
+mm_status <- motorcyclists |>
+  count(area, make_model_status) |>
+  group_by(area) |>
+  mutate(p = n / sum(n)) |>
+  ungroup() |>
+  mutate(make_model_status = factor(make_model_status, levels = rev(status_levels)),
+         area = factor(area, levels = rev(names(area_colours))))
+
+p_mm <- ggplot(mm_status, aes(p, area, fill = make_model_status)) +
+  geom_col(width = 0.6, colour = "white", linewidth = 0.3) +
+  geom_text(data = filter(mm_status, make_model_status == "Usable"),
+            aes(x = 0.02, label = paste(pct(p), "usable")), hjust = 0, colour = "white", size = 2.9) +
+  scale_fill_manual(values = c(Usable = "grey25", `Make only` = "grey55", Redacted = "grey75",
+                               Missing = "grey90"), breaks = status_levels, name = NULL) +
+  scale_x_continuous(labels = percent, expand = expansion(mult = c(0, 0.02))) +
+  guides(fill = guide_legend(nrow = 1)) +
+  labs(subtitle = "B. Motorcycle make/model text", x = NULL, y = NULL) +
+  theme(legend.position = "bottom", legend.key.size = unit(0.35, "cm"))
+
+p_inj + p_mm +
+  plot_layout(widths = c(1, 1.5)) +
+  plot_annotation(title = "Recording changed in Leicestershire in 2024, and motorcycle make/model text is patchy",
+                  caption = source_note)
+```
+
+```{r}
+#| label: quality-numbers
+mm_usable <- mm_status |> filter(make_model_status == "Usable") |> select(area, p) |> deframe()
+leics_text_n <- sum(motorcyclists$leics & motorcyclists$make_model_status == "Usable")
+```
+
+@fig-quality shows two issues. First, Leicestershire Police moved to an injury-based recording system in January 2024: none of its collisions were recorded this way in 2021–2023 and almost all have been since (panel A). Injury-based systems classify more casualties as seriously injured, so raw KSI shares are not comparable across the switch or between forces. I therefore use DfT's adjusted KSI estimate throughout [@dftseverity2026], which gives each non-fatal casualty the modelled probability that it would have been recorded as serious under an injury-based system. Adjusted values are model outputs rather than observations, and DfT does not publish their uncertainty. The flag itself is imperfect: it marks the Metropolitan Police as injury-based only from 2025, although DfT treats its system as injury-based for earlier years and leaves its records unadjusted, so London is omitted from panel A.
+
+Second, the make and model field, the only free text in STATS19, is usable for `r pct(mm_usable[["Leicestershire"]])` of Leicestershire's motorcyclist casualties against `r pct(mm_usable[["London"]])` in London (panel B). Leicestershire supplied none in 2021, and DfT redacts rare make/models for disclosure control. Text-based findings for Leicestershire therefore rest on `r leics_text_n` riders and may under-represent unusual machines.
+
+# Methods
+
+Severity is summarised as the adjusted KSI share: the proportion of collisions, or of casualties, that were KSI. Leicestershire shares carry 95% Wilson intervals [@wilson1927], applied to adjusted counts as an approximation that ignores uncertainty in the adjustment itself. Five methods go beyond CW1:
+
+- **Time series.** Monthly shares are noisy (about 100 Leicestershire collisions a month), so trends are shown as centred 12-month ratios of sums, which also remove seasonality.
+- **Regression.** A fractional logistic regression [@papke1996] of adjusted KSI on area and covariates estimates the Leicestershire gap after accounting for several factors at once, which CW1's faceting could not do. The gap is the average difference in predicted share across Leicestershire's collisions, with intervals from 1,000 simulated coefficient draws.
+- **Spatial smoothing.** Collisions are counted in 3 km hexagons on the British National Grid, and hexagon KSI shares are shrunk towards the county mean by empirical Bayes [@clayton1987], so that hexagons with few collisions do not show extreme values by chance.
+- **Text.** Make/model strings are split into words, and each word's frequency is compared between KSI and slight casualties, and between Leicestershire and elsewhere, using weighted log odds with an informative Dirichlet prior [@monroe2008], computed with the `tidylo` package. These behave like *z*-scores, so rare words are not over-interpreted.
+- **Standardisation.** As in CW1, an expected KSI share applies benchmark rates to Leicestershire's own mix, here of engine size and road setting.
+
+The analysis uses R 4.5.2 with the tidyverse, `sf`, `tidylo`, `leaflet` and `crosstalk` packages, rendered with Quarto. Random steps use a fixed seed, and package versions are listed in the appendix.
+
+# Results
+
+## When: a persistent gap through a recording change
+
+```{r}
+#| label: fig-timeseries
+#| fig-cap: "KSI share and collision counts by month, January 2021 to December 2025"
+#| fig-alt: "Two stacked panels sharing a time axis from 2021 to 2025. Panel A shows the share of collisions that were KSI. Faint blue dots are Leicestershire's monthly adjusted shares, scattered between about 16% and 40%. A solid blue line, Leicestershire's 12-month adjusted average, stays near 30% throughout. A dashed blue line, Leicestershire's 12-month average as recorded, sits a few points lower until 2024 and then meets the solid line. A grey line, the rest of Great Britain's adjusted average, rises slowly from about 24% to 27%, always below Leicestershire. A dotted vertical line marks January 2024, when Leicestershire switched to injury-based recording. Panel B shows monthly collision counts in Leicestershire as grey bars, mostly between 80 and 125, with lower counts in early 2021 during lockdown."
+#| fig-height: 5.2
+
+roll12 <- function(x) as.numeric(stats::filter(x, rep(1, 12), sides = 2))  # centred 12-month sum
+
+monthly <- collisions |>
+  mutate(group = if_else(leics, "Leicestershire", "Rest of GB")) |>
+  group_by(group, month) |>
+  summarise(n = n(), ksi = sum(ksi), ksi_adj = sum(ksi_adj), .groups = "drop") |>
+  arrange(group, month) |>
+  group_by(group) |>
+  mutate(adj_share = ksi_adj / n,
+         raw_roll = roll12(ksi) / roll12(n),
+         adj_roll = roll12(ksi_adj) / roll12(n)) |>
+  ungroup()
+
+ts_leics <- filter(monthly, group == "Leicestershire")
+ts_rest  <- filter(monthly, group == "Rest of GB")
+crash_date <- as.Date("2024-01-01")
+lockdown <- as.Date(c("2021-01-06", "2021-03-29"))   # stay-at-home order in England
+
+# The three smoothed series in long form, so that one legend explains colour and line type
+series_levels <- c("Leicestershire, adjusted", "Leicestershire, as recorded", "Rest of GB, adjusted")
+smoothed <- bind_rows(
+  transmute(ts_leics, month, y = adj_roll, series = series_levels[1]),
+  transmute(ts_leics, month, y = raw_roll, series = series_levels[2]),
+  transmute(ts_rest,  month, y = adj_roll, series = series_levels[3])
+) |>
+  mutate(series = factor(series, levels = series_levels))
+time_axis <- scale_x_date(date_breaks = "1 year", date_labels = "%Y",
+                          limits = as.Date(c("2021-01-01", "2026-01-01")), expand = expansion(0))
+
+p_ts <- ggplot(mapping = aes(month)) +
+  annotate("rect", xmin = lockdown[1], xmax = lockdown[2], ymin = -Inf, ymax = Inf, fill = "grey92") +
+  annotate("text", x = lockdown[1] + 5, y = 0.48, label = "Lockdown", hjust = 0, size = 2.7, colour = "grey40") +
+  geom_vline(xintercept = crash_date, colour = "grey35", linetype = "dotted") +
+  annotate("text", x = crash_date - 20, y = 0.48, hjust = 1, size = 2.7, colour = "grey30",
+           label = "Leicestershire adopts injury-based recording") +
+  geom_point(data = ts_leics, aes(y = adj_share), colour = pal[["leics"]], alpha = 0.3, size = 1.2) +
+  geom_line(data = smoothed, aes(y = y, colour = series, linetype = series, linewidth = series),
+            na.rm = TRUE) +
+  scale_colour_manual(values = c(pal[["leics"]], pal[["leics"]], pal[["context"]]), name = NULL) +
+  scale_linetype_manual(values = c("solid", "22", "solid"), name = NULL) +
+  scale_linewidth_manual(values = c(1.2, 0.7, 1.1), name = NULL) +
+  time_axis +
+  scale_y_continuous(labels = percent, limits = c(0, 0.5), expand = expansion(mult = c(0, 0.02))) +
+  labs(subtitle = "A. Share of collisions that were KSI (dots: Leicestershire monthly, adjusted)",
+       x = NULL, y = NULL) +
+  theme(legend.key.width = unit(1, "cm"))
+
+p_counts <- ggplot(ts_leics, aes(month, n)) +
+  annotate("rect", xmin = lockdown[1], xmax = lockdown[2], ymin = -Inf, ymax = Inf, fill = "grey92") +
+  geom_col(fill = "grey60", width = 24) +
+  geom_vline(xintercept = crash_date, colour = "grey35", linetype = "dotted") +
+  time_axis +
+  scale_y_continuous(expand = expansion(mult = c(0, 0.05))) +
+  labs(subtitle = "B. Injury collisions per month, Leicestershire", x = NULL, y = NULL)
+
+p_ts / p_counts +
+  plot_layout(heights = c(2.2, 1)) +
+  plot_annotation(title = "Leicestershire's severity has stayed above the rest of GB for five years",
+                  caption = paste(source_note, "Lines are centred 12-month averages, so they start and end 6 months in."))
+```
+
+```{r}
+#| label: ts-numbers
+annual <- collisions |>
+  mutate(group = if_else(leics, "Leicestershire", "Rest of GB")) |>
+  group_by(group, year) |>
+  summarise(raw = mean(ksi), adj = mean(ksi_adj), .groups = "drop")
+av <- function(g, y, v = "adj") annual[[v]][annual$group == g & annual$year == y]
+annual_gap <- annual |> select(group, year, adj) |>
+  pivot_wider(names_from = group, values_from = adj) |>
+  mutate(gap = Leicestershire - `Rest of GB`)
+leics_period <- collisions |> filter(leics) |>
+  group_by(after = year >= 2024) |> summarise(adj = mean(ksi_adj)) |> deframe()
+gap_before <- mean(annual_gap$gap[annual_gap$year < 2024])
+gap_after  <- mean(annual_gap$gap[annual_gap$year >= 2024])
+```
+
+In @fig-timeseries, Leicestershire's KSI share as recorded (dashed) rose from `r pct(av("Leicestershire", 2023, "raw"), 0.1)` in 2023 to `r pct(av("Leicestershire", 2025, "raw"), 0.1)` in 2025, which could be read as worsening safety. The adjusted series shows that almost all of this rise came from the January 2024 recording change: the adjusted share was `r pct(leics_period[["FALSE"]], 0.1)` in 2021–2023 and `r pct(leics_period[["TRUE"]], 0.1)` in 2024–2025. Leicestershire's adjusted share was above the rest of GB in every year, by between `r pts(min(annual_gap$gap))` and `r pts(max(annual_gap$gap))` percentage points, so the CW1 gap was not a 2025 fluke. The gap averaged `r pts(gap_before)` points in 2021–2023 and `r pts(gap_after)` points in 2024–2025. Because it persisted under both recording systems, the gap is unlikely to be an artefact of the new system itself, although it could still reflect how well DfT's adjustment fits Leicestershire before 2024.
+
+The rest of GB also drifted upwards, from `r pct(av("Rest of GB", 2021), 0.1)` to `r pct(av("Rest of GB", 2025), 0.1)`, while more forces adopted injury-based systems, a reminder that the adjustment may not fully remove recording effects. Monthly counts (panel B) fell during the early-2021 lockdown but otherwise show no trend, so the severity series is not driven by changing collision numbers. The monthly dots, ranging from `r pct(min(ts_leics$adj_share))` to `r pct(max(ts_leics$adj_share))`, show why a single month, or even a single year, is a weak basis for judging change.
+
+## Compared with what: the benchmark matters
+
+```{r}
+#| label: gap-model
+#| code-summary: "Fractional logit models and simulated average differences"
+
+model_data <- collisions |>
+  filter(!is.na(speed_limit), !is.na(setting)) |>
+  mutate(speed_limit = factor(speed_limit), year = factor(year))
+outside_london <- filter(model_data, area != "London")
+
+# Average difference in predicted adjusted KSI share for Leicestershire's own
+# collisions, with and without the Leicestershire term, and a 95% interval from
+# 1,000 draws of the coefficients (MASS::mvrnorm)
+leics_gap <- function(formula, data) {
+  m <- glm(formula, family = quasibinomial(), data = data)
+  terms_x <- delete.response(terms(m))
+  own <- filter(data, leics)
+  x_leics <- model.matrix(terms_x, mutate(own, leics = TRUE))
+  x_other <- model.matrix(terms_x, mutate(own, leics = FALSE))
+  diff_for <- function(b) mean(plogis(x_leics %*% b) - plogis(x_other %*% b))
+  set.seed(7413)
+  draws <- apply(MASS::mvrnorm(1000, coef(m), vcov(m)), 1, diff_for)
+  tibble(est = diff_for(coef(m)), lo = quantile(draws, 0.025), hi = quantile(draws, 0.975))
+}
+
+gap <- bind_rows(
+  `Rest of GB, all forces` = leics_gap(ksi_adj ~ leics, model_data),
+  `Rest of GB excl. London` = leics_gap(ksi_adj ~ leics, outside_london),
+  `+ speed limit, setting, lighting` =
+    leics_gap(ksi_adj ~ leics + speed_limit * setting + light, outside_london),
+  `+ road users, vehicles, year` =
+    leics_gap(ksi_adj ~ leics + speed_limit * setting + light + motorcycle_involved +
+                cycle_involved + pedestrian_involved + vehicles + year, outside_london),
+  .id = "comparison"
+) |>
+  mutate(comparison = fct_rev(fct_inorder(comparison)),
+         type = if_else(row_number() <= 2, "Unadjusted", "Adjusted (excl. London)"))
+
+area_profile <- collisions |>
+  group_by(area) |>
+  summarise(low_speed = mean(speed_limit <= 30, na.rm = TRUE), fast = mean(speed_limit >= 50, na.rm = TRUE),
+            motorcycle = mean(motorcycle_involved), adj = mean(ksi_adj))
+ap <- function(a, v) area_profile[[v]][area_profile$area == a]
+
+# Odds ratio for motorcycle involvement in the fullest model, for the text
+full_model <- glm(ksi_adj ~ leics + speed_limit * setting + light + motorcycle_involved +
+                    cycle_involved + pedestrian_involved + vehicles + year,
+                  family = quasibinomial(), data = outside_london)
+motorcycle_or <- exp(coef(full_model)[["motorcycle_involvedTRUE"]])
+```
+
+```{r}
+#| label: fig-gap
+#| fig-cap: "Leicestershire's KSI gap under four comparisons"
+#| fig-alt: "Forest plot with four rows. Each row shows how many percentage points higher Leicestershire's adjusted KSI share is than a comparison, with a 95% interval. Against the rest of Great Britain including London the gap is about 5 points. Excluding London it falls to about 2.7 points, and adding road environment, road users, vehicles and year leaves it at about 2.5 points, with intervals that stay above zero."
+#| fig-height: 2.6
+
+ggplot(gap, aes(est, comparison)) +
+  geom_vline(xintercept = 0, colour = "grey60") +
+  geom_linerange(aes(xmin = lo, xmax = hi), colour = pal[["leics"]], linewidth = 0.9) +
+  geom_point(colour = pal[["leics"]], size = 2.8) +
+  geom_text(aes(label = paste0("+", pts(est), " pts")), vjust = -0.9, size = 2.9, colour = "grey25") +
+  facet_grid(rows = vars(fct_rev(type)), scales = "free_y", space = "free_y") +
+  scale_x_continuous(labels = \(x) if_else(x == 0, "0", paste0("+", 100 * x)), limits = c(0, 0.075),
+                     expand = expansion(mult = c(0, 0.02))) +
+  labs(title = "Half of the gap reflects the London benchmark; the rest survives adjustment",
+       x = "Leicestershire's adjusted KSI share minus comparison (percentage points, 95% interval)",
+       y = NULL, caption = paste(source_note, "Fractional logit models; intervals from 1,000 simulated draws.")) +
+  theme(strip.text.y = element_text(angle = 0, hjust = 0), panel.grid.major.y = element_blank())
+```
+
+@fig-gap compares Leicestershire with four benchmarks. Against all of the rest of GB, Leicestershire's collisions were `r pts(gap$est[1])` points more likely to be KSI. Excluding London roughly halves the gap to `r pts(gap$est[2])` points. London's collisions are unusual: `r pct(ap("London", "low_speed"))` are on roads of 30 mph or less, against `r pct(ap("Rest of GB excl. London", "low_speed"))` elsewhere, and its adjusted KSI share is only `r pct(ap("London", "adj"), 0.1)`. With a fifth of all GB collisions, it pulls the national average down. Adding the road environment, then road users, number of vehicles and year barely changes the estimate, which ends at `r pts(gap$est[4])` points (95% interval `r pts(gap$lo[4])` to `r pts(gap$hi[4])`). Motorcycle involvement was the strongest predictor in the model (odds ratio `r number(motorcycle_or, accuracy = 0.1)`), followed by speed limit, but a factor can only explain a gap if the two areas differ on it. Outside London they barely do: `r pct(ap("Leicestershire", "fast"))` of Leicestershire's collisions were on roads of 50 mph or more and `r pct(ap("Leicestershire", "motorcycle"))` involved a motorcycle, against `r pct(ap("Rest of GB excl. London", "fast"))` and `r pct(ap("Rest of GB excl. London", "motorcycle"))` elsewhere. A modest gap therefore remains that the recorded variables do not explain. Possible causes include road design, traffic speeds, emergency response times and force-level recording practice, which these data cannot separate. The model treats collisions as independent, but collisions recorded by the same force share recording practice, so the intervals are probably too narrow.
+
+## Where: numerous in the city, severe in the countryside
+
+```{r}
+#| label: map-data
+#| code-summary: "Hexagon grid, counts and empirical Bayes KSI shares"
+
+districts <- st_read("DATA/boundaries/leicestershire_districts_dec2024_bgc.geojson", quiet = TRUE) |>
+  st_transform(27700)                                   # British National Grid, metres
+county <- st_union(districts)
+
+leics_points <- collisions |>
+  filter(leics, !is.na(district)) |>
+  st_as_sf(coords = c("easting", "northing"), crs = 27700)
+
+# 3 km hexagons clipped to the county boundary
+hex_grid <- st_make_grid(county, cellsize = 3000, square = FALSE)
+hexes <- st_sf(hex_id = seq_along(hex_grid), geometry = hex_grid) |>
+  st_intersection(county)
+
+hex_stats <- st_join(leics_points, hexes) |>
+  st_drop_geometry() |>
+  filter(!is.na(hex_id)) |>
+  group_by(hex_id) |>
+  summarise(n = n(), k = sum(ksi_adj))
+
+# Empirical Bayes (Clayton and Kaldor 1987): fit a beta prior to all hexagons by
+# maximising the beta-binomial likelihood, then shrink each hexagon's share
+# towards the prior mean in proportion to how few collisions it has
+neg_loglik <- function(par) {
+  a <- exp(par[1]); b <- exp(par[2])
+  -sum(lbeta(hex_stats$k + a, hex_stats$n - hex_stats$k + b) - lbeta(a, b))
+}
+prior <- exp(optim(c(0, 0), neg_loglik)$par)
+hex_stats <- mutate(hex_stats, share_eb = (k + prior[1]) / (n + sum(prior)))
+hex_map <- left_join(hexes, hex_stats, by = "hex_id")
+
+district_share <- collisions |>
+  filter(leics, !is.na(district)) |>
+  group_by(district) |>
+  summarise(n = n(), adj = mean(ksi_adj)) |>
+  mutate(share_of_county = n / sum(n)) |>
+  arrange(adj)
+
+district_labels <- districts |>
+  mutate(label = recode(LAD24NM, `Hinckley and Bosworth` = "Hinckley &\nBosworth",
+                        `North West Leicestershire` = "NW Leics", `Oadby and Wigston` = "Oadby &\nWigston")) |>
+  st_point_on_surface() |>
+  mutate(x = st_coordinates(geometry)[, 1], y = st_coordinates(geometry)[, 2]) |>
+  st_drop_geometry()
+```
+
+```{r}
+#| label: fig-map
+#| fig-cap: "Injury collisions in Leicestershire by 3 km hexagon, 2021–2025: (A) number, (B) smoothed KSI share"
+#| fig-alt: "Two maps of Leicestershire and Rutland divided into 3 km hexagons with district boundaries. Map A shades hexagons by the number of injury collisions on a logarithmic blue scale; the darkest hexagons are in Leicester city at the centre and along main roads radiating from it, with lighter hexagons in rural areas. Map B shades hexagons with at least 5 collisions by smoothed KSI share on an orange scale; Leicester city hexagons are the palest, while darker hexagons lie outside the city, in rural parts of Harborough, Melton, Rutland, North West Leicestershire and Hinckley and Bosworth."
+#| fig-height: 4.3
+
+bb <- st_bbox(county)
+scale_bar <- list(
+  annotate("segment", x = bb[["xmin"]], xend = bb[["xmin"]] + 10000,
+           y = bb[["ymin"]] - 1500, yend = bb[["ymin"]] - 1500, linewidth = 0.8),
+  annotate("text", x = bb[["xmin"]] + 5000, y = bb[["ymin"]] - 4500, label = "10 km", size = 2.6)
+)
+map_theme <- theme_void(base_size = 10) +
+  theme(legend.position = "bottom", legend.title = element_text(size = 8, vjust = 0.8),
+        legend.key.width = unit(1.1, "cm"), legend.key.height = unit(0.3, "cm"),
+        plot.subtitle = element_text(colour = "grey25"))
+
+map_layers <- function(fill_scale, subtitle) {
+  list(
+    geom_sf(data = districts, fill = NA, colour = "grey25", linewidth = 0.35),
+    geom_text_repel(data = district_labels, aes(x, y, label = label), size = 2.4, lineheight = 0.85,
+                    colour = "grey10", bg.color = "white", bg.r = 0.12, seed = 7413,
+                    point.size = NA, min.segment.length = Inf),
+    fill_scale, scale_bar, coord_sf(datum = NA, clip = "off"), labs(subtitle = subtitle), map_theme
+  )
+}
+
+p_count_map <- ggplot() +
+  geom_sf(data = hex_map, aes(fill = n), colour = "white", linewidth = 0.1) +
+  map_layers(colorspace::scale_fill_continuous_sequential(
+               palette = "Blues 3", trans = "log10", na.value = "grey97", name = "Collisions"),
+             "A. Where collisions happen")
+
+p_share_map <- ggplot() +
+  geom_sf(data = hex_map, aes(fill = if_else(n >= 5, share_eb, NA)), colour = "white", linewidth = 0.1) +
+  map_layers(colorspace::scale_fill_continuous_sequential(
+               palette = "Oranges", labels = percent, na.value = "grey94",
+               name = "KSI share\n(smoothed)"),
+             "B. Share that were KSI (smoothed)")
+
+p_count_map + p_share_map +
+  plot_annotation(title = "Collisions concentrate in Leicester; severe outcomes are more likely outside the city",
+                  caption = paste0(source_note, " Grey in B: fewer than 5 collisions.\n",
+                                   "Boundaries: ONS (OGL v3); contains OS data © Crown copyright and database right."))
+```
+
+```{r}
+#| label: map-numbers
+leicester <- filter(district_share, district == "Leicester")
+rural_top <- district_share |> filter(district != "Leicester") |> slice_max(adj, n = 3)
+hex_shown <- filter(hex_stats, n >= 5)
+hex_rho <- cor(hex_shown$n, hex_shown$share_eb, method = "spearman")
+ksi_by_user <- collisions |>
+  filter(leics, ksi, !is.na(district)) |>
+  group_by(most_vulnerable) |>
+  summarise(n = n(), city = mean(district == "Leicester"), rural = mean(setting == "Rural", na.rm = TRUE)) |>
+  column_to_rownames("most_vulnerable")
+
+# Dots on the interactive map (KSI as recorded) per year, before and after the
+# 2024 recording change
+dots_per_year <- collisions |>
+  filter(leics, ksi) |>
+  count(after = year >= 2024, year) |>
+  group_by(after) |>
+  summarise(n = mean(n)) |>
+  deframe()
+dots_rise <- dots_per_year[["TRUE"]] / dots_per_year[["FALSE"]] - 1
+```
+
+@fig-map separates where collisions happen from how severe they are. Leicester city accounts for `r pct(leicester$share_of_county)` of the county's collisions (panel A), concentrated along its radial roads, but its adjusted KSI share is the lowest of any district (`r pct(leicester$adj, 0.1)`). After smoothing (panel B), the most severe hexagons lie in rural districts; `r rural_top$district[1]`, `r rural_top$district[2]` and `r rural_top$district[3]` have the highest district shares (`r pct(rural_top$adj[3])` to `r pct(rural_top$adj[1])`). The darkest hexagons appear in the north-west, around the southern tip of the county and in the rural north-east, so high severity is not confined to one district. Across hexagons the two panels are moderately inversely related (Spearman ρ = `r number(hex_rho, accuracy = 0.01)`): the places with the most collisions have the least severe ones, which shows spatially CW1's finding that faster rural roads have more severe collisions. The fitted prior is worth about `r round(sum(prior))` collisions at the county mean, so a hexagon needs more collisions than that before its own data outweigh the average; smoothed shares therefore range only from `r pct(min(hex_shown$share_eb))` to `r pct(max(hex_shown$share_eb))`. Hexagon boundaries are arbitrary, and other sizes or offsets would change the local detail (the modifiable areal unit problem), so the map supports broad urban–rural contrasts, not claims about particular junctions.
+
+::::: {#fig-interactive}
+::: {.content-visible when-format="html"}
+```{r}
+#| label: interactive
+#| eval: !expr knitr::is_html_output()
+#| code-summary: "Interactive map (code in R/interactive_map.R)"
+source("R/interactive_map.R")
+build_ksi_map(collisions, st_transform(districts, 4326))
+```
+:::
+
+::: {.content-visible when-format="pdf"}
+![](figures/interactive_map_screenshot.png){width="100%" fig-alt="Screenshot of the interactive map: filters for year, road user and speed limit on the left, and a street map of Leicestershire with orange and dark brown dots for serious and fatal collisions on the right."}
+
+*Static screenshot. Open `interactive_map.html`, submitted with this report, in a web browser to use the map.*
+:::
+
+Interactive map of KSI collisions in Leicestershire, 2021–2025. Use the filters to select years, road users and speed limits, and click a point for details.
+:::::
+
+The interactive map (@fig-interactive) lets readers filter KSI collisions by year, road user and speed limit and click for details, following the pattern "overview first, zoom and filter, then details on demand" [@shneiderman1996]. Years, road users and speed limits are tick-boxes rather than sliders because they are discrete categories that boxes select precisely; with no box ticked every record shows, so the default view is the overview. The dots show KSI as recorded, so the map has `r pct(dots_rise)` more dots a year in 2024–2025 than in 2021–2023, mostly because of the recording change rather than more severe collisions (@fig-timeseries). Locations are as recorded by police and may be approximate, so a dot marks the area of a collision, not an exact spot. Filtering by road user shows contrasting geographies, summarised in @tbl-users for readers without the interactive version: `r pct(ksi_by_user["Pedestrian", "city"])` of KSI collisions in which a pedestrian was the most vulnerable person hurt were in Leicester city, whereas `r pct(ksi_by_user["Motorcyclist", "rural"])` of motorcyclist KSI collisions were on rural roads. That contrast leads to the final question.
+
+```{=latex}
+\needspace{9\baselineskip}
+```
+
+```{r}
+#| label: tbl-users
+#| tbl-cap: "KSI collisions in Leicestershire's districts by most vulnerable road user hurt, 2021–2025"
+
+# Check that the interactive map shows every Leicestershire KSI collision, so
+# that none is dropped for missing coordinates or speed limit
+source("R/interactive_map.R")
+stopifnot(nrow(ksi_map_points(collisions)) == sum(collisions$leics & collisions$ksi))
+
+ksi_by_user |>
+  rownames_to_column("Most vulnerable road user hurt") |>
+  arrange(`Most vulnerable road user hurt` == "Other", desc(n)) |>
+  transmute(`Most vulnerable road user hurt`, `KSI collisions` = n,
+            `In Leicester city` = pct(city), `On rural roads` = pct(rural)) |>
+  knitr::kable(align = "lrrr")
+```
+
+## For whom: motorcyclists and leisure riding
+
+```{r}
+#| label: fig-when
+#| fig-cap: "When casualties occur in Leicestershire: motorcyclists against other road users, 2021–2025"
+#| fig-alt: "Two panels. Panel A is a line chart of the share of each group's casualties by calendar month. The motorcyclist line, in blue, rises from about 4% in winter months to about 11 to 12% in summer, while the line for other road users, in grey, stays between about 7% and 10%. Panel B shows the share of casualties by three-hour band of the day, separately for Monday to Friday and Saturday to Sunday. On weekdays both groups peak in the afternoon; on weekends the motorcyclist line is higher than other road users from late morning through the afternoon."
+#| fig-height: 3.6
+
+when <- casualties |>
+  filter(leics) |>
+  mutate(group = if_else(road_user == "Motorcyclist", "Motorcyclists", "Other road users"))
+group_colours <- c(Motorcyclists = pal[["leics"]], `Other road users` = pal[["context"]])
+
+by_month <- when |>
+  count(group, month_of_year = month(date, label = TRUE)) |>
+  group_by(group) |> mutate(p = n / sum(n)) |> ungroup()
+
+by_hour <- when |>
+  filter(!is.na(hour)) |>
+  mutate(day = if_else(weekend, "Saturday-Sunday", "Monday-Friday"),
+         band = factor(3 * (hour %/% 3), labels = c("0-3", "3-6", "6-9", "9-12", "12-15", "15-18",
+                                                    "18-21", "21-24"))) |>
+  count(group, day, band) |>
+  group_by(group) |> mutate(p = n / sum(n)) |> ungroup()   # each group sums to 100% across both panels
+
+p_month <- ggplot(by_month, aes(month_of_year, p, colour = group, group = group)) +
+  geom_line(linewidth = 1) + geom_point(size = 1.6) +
+  scale_colour_manual(values = group_colours, name = NULL) +
+  scale_x_discrete(labels = \(x) substr(x, 1, 1)) +
+  scale_y_continuous(labels = percent, limits = c(0, NA)) +
+  labs(subtitle = "A. Share of casualties by month", x = NULL, y = NULL)
+
+p_hour <- ggplot(by_hour, aes(band, p, colour = group, group = group)) +
+  geom_line(linewidth = 1) + geom_point(size = 1.6) +
+  facet_wrap(~day) +
+  scale_colour_manual(values = group_colours, name = NULL) +
+  scale_x_discrete(labels = c("0", "3", "6", "9", "12", "15", "18", "21")) +
+  scale_y_continuous(labels = percent, limits = c(0, NA)) +
+  labs(subtitle = "B. Share of casualties by start of 3-hour band", x = "Hour", y = NULL)
+
+p_month + p_hour +
+  plot_layout(widths = c(1, 1.6), guides = "collect") +
+  plot_annotation(title = "Motorcyclist casualties peak in summer and at weekends, unlike other road users",
+                  caption = source_note)
+```
+
+```{r}
+#| label: when-numbers
+leics_cas <- filter(casualties, leics)
+mc_of_cas <- mean(leics_cas$road_user == "Motorcyclist")
+mc_of_ksi <- with(leics_cas, sum(ksi_adj[road_user == "Motorcyclist"]) / sum(ksi_adj))
+timing <- when |>
+  group_by(group) |>
+  summarise(summer = mean(month(date) %in% 5:9), weekend = mean(weekend)) |>
+  column_to_rownames("group")
+riders <- casualties |> filter(road_user == "Motorcyclist")
+rider_share <- riders |> group_by(area) |> summarise(adj = mean(ksi_adj)) |> deframe()
+rider_rest_all <- mean(riders$ksi_adj[!riders$leics])
+timing_outside <- riders |> filter(area == "Rest of GB excl. London") |>
+  summarise(summer = mean(month(date) %in% 5:9), weekend = mean(weekend))
+```
+
+Motorcyclists were `r pct(mc_of_cas)` of Leicestershire's casualties but `r pct(mc_of_ksi)` of its (adjusted) KSI casualties. Their adjusted KSI share of `r pct(rider_share[["Leicestershire"]], 0.1)` was `r pts(rider_share[["Leicestershire"]] - rider_rest_all)` points above riders in the rest of GB, CW1's clearest outlier. As for collisions overall, London distorts this benchmark: its riders' share was `r pct(rider_share[["London"]], 0.1)`, and against riders outside London (`r pct(rider_share[["Rest of GB excl. London"]], 0.1)`) the gap narrows to `r pts(rider_share[["Leicestershire"]] - rider_share[["Rest of GB excl. London"]])` points.
+
+@fig-when suggests how Leicestershire's riders differ: `r pct(timing["Motorcyclists", "summer"])` of the county's motorcyclist casualties occurred from May to September and `r pct(timing["Motorcyclists", "weekend"])` at weekends, against `r pct(timing["Other road users", "summer"])` and `r pct(timing["Other road users", "weekend"])` for other road users, with weekend casualties concentrated between late morning and late afternoon. This is the signature of leisure riding rather than commuting or delivery work. Riders outside London show a weaker version of the pattern (`r pct(timing_outside$summer)` and `r pct(timing_outside$weekend)`). Other road users follow a different calendar, peaking in October and November as evenings darken, when motorcyclist casualties are already falling away.
+
+```{r}
+#| label: text-data
+#| code-summary: "Tokenise make/model strings and compute weighted log odds"
+
+# One row per casualty and word. London is excluded, as in the benchmark above;
+# strings with redacted or missing models and single-letter words are dropped.
+make_model_text <- motorcyclists |>
+  filter(make_model_status == "Usable", area != "London") |>
+  mutate(casualty_id = row_number())
+tokens <- make_model_text |>
+  mutate(word = str_split(generic_make_model, "\\s+")) |>
+  unnest(word) |>
+  distinct(casualty_id, word, .keep_all = TRUE) |>
+  filter(nchar(word) > 1)
+manufacturers <- unique(word(make_model_text$generic_make_model, 1))
+
+# Weighted log odds with an informative Dirichlet prior (Monroe et al. 2008).
+# Severity uses injury-based records only, so that KSI means the same everywhere.
+log_odds <- function(data, group_var, focus) {
+  data |>
+    count(group = {{ group_var }}, word) |>
+    complete(group, word, fill = list(n = 0)) |>
+    bind_log_odds(group, word, n) |>
+    filter(group == focus) |>
+    select(word, log_odds_weighted)
+}
+severity_lo <- tokens |> filter(injury_based) |>
+  log_odds(if_else(ksi, "KSI", "Slight"), "KSI") |> rename(z_severity = log_odds_weighted)
+place_lo <- tokens |>
+  log_odds(if_else(leics, "Leicestershire", "Elsewhere"), "Leicestershire") |> rename(z_place = log_odds_weighted)
+
+word_stats <- tokens |>
+  count(word, name = "n") |>
+  filter(n >= 300) |>                                   # frequent words only
+  inner_join(severity_lo, by = "word") |>
+  inner_join(place_lo, by = "word") |>
+  mutate(type = if_else(word %in% manufacturers, "bold", "plain"),
+         association = case_when(z_severity > 1.96 ~ "More often KSI",
+                                 z_severity < -1.96 ~ "More often slight",
+                                 TRUE ~ "No clear difference"))
+text_r <- cor(word_stats$z_severity, word_stats$z_place)
+same_direction <- mean(sign(word_stats$z_severity) == sign(word_stats$z_place))
+leics_text_n <- sum(make_model_text$leics)
+```
+
+```{r}
+#| label: fig-text
+#| fig-cap: "Words in motorcycle make/model text: severity against place, Great Britain outside London, 2021–2025"
+#| fig-alt: "Scatter plot where each point is a word from motorcycle make and model names, labelled with the word. The horizontal axis shows whether the word is more common among motorcyclist casualties in Leicestershire or elsewhere outside London; the vertical axis shows whether it is more common among KSI or slight casualties. Words fall roughly along a rising diagonal. Towards the upper right, more common in Leicestershire and more often KSI, are manufacturers of large and sports motorcycles such as Suzuki, KTM, BMW, Triumph and Kawasaki and model terms such as GSXR, ZX and 1000, shown in orange. In the lower left, more common elsewhere and more often slight, are Honda and scooter or commuter terms such as WW125, GPD and NSC, shown in dark grey."
+#| fig-height: 5.4
+
+ggplot(word_stats, aes(z_place, z_severity)) +
+  annotate("rect", xmin = -Inf, xmax = Inf, ymin = -1.96, ymax = 1.96, fill = "grey95") +
+  geom_hline(yintercept = 0, colour = "grey80") +
+  geom_vline(xintercept = 0, colour = "grey80") +
+  geom_point(aes(colour = association), size = 1.1) +
+  geom_text_repel(aes(label = word, colour = association, fontface = type), size = 2.7,
+                  max.overlaps = Inf, seed = 7413, min.segment.length = 0.2, segment.colour = "grey75",
+                  box.padding = 0.2, point.padding = 0.1, show.legend = FALSE) +
+  annotate("label", x = -Inf, y = Inf, hjust = 0, vjust = 1, size = 2.7, colour = "grey30",
+           label.size = 0, fill = "white",
+           label = "Upper right: typical of Leicestershire\nand of KSI casualties") +
+  annotate("label", x = Inf, y = -Inf, hjust = 1, vjust = 0, size = 2.7, colour = "grey30",
+           label.size = 0, fill = "white",
+           label = "Lower left: typical elsewhere\nand of slight casualties") +
+  scale_colour_manual(values = c(`More often KSI` = pal[["ksi"]], `More often slight` = "grey20",
+                                 `No clear difference` = "grey60"), name = NULL) +
+  guides(colour = guide_legend(override.aes = list(size = 2.5))) +
+  labs(title = "Words typical of Leicestershire's motorcycle casualties lean towards severe crashes",
+       subtitle = "Words used 300+ times; bold = manufacturer; shaded band: severity |z| < 1.96",
+       x = "Weighted log odds (z): elsewhere outside London  <  >  Leicestershire",
+       y = "Weighted log odds (z): slight  <  >  KSI",
+       caption = paste(source_note, "Severity axis: injury-based records only."))
+```
+
+The make/model text in @fig-text shows what these riders were on, compared with riders outside London. Across the `r nrow(word_stats)` most frequent words, those typical of KSI casualties also tend to be typical of Leicestershire (*r* = `r number(text_r, accuracy = 0.01)`; `r pct(same_direction)` of words point the same way on both axes). Manufacturers of large and sports motorcycles, such as Suzuki, KTM, BMW and Triumph, and terms such as GSXR, ZX and 1000 lie towards the upper right, while Honda and scooter and commuter models, such as WW125, NSC and Yamaha's GPD, lie in the lower left. In this vocabulary ZX, CBR and GSXR are sports ranges from Kawasaki, Honda and Suzuki, and Triumph and BMW mostly sell larger road bikes, whereas WW125 (Honda's PCX), NSC (Honda's Vision), SH and GPD (Yamaha's NMAX) are scooters of 125cc or less. No Leicestershire word is individually significant, because only `r leics_text_n` riders have usable text; the evidence is the consistent direction across words rather than any single word.
+
+```{r}
+#| label: fig-engine
+#| fig-cap: "Motorcyclist casualties by engine size, 2021–2025: (A) mix, (B) KSI share"
+#| fig-alt: "Two dot-plot panels with three engine-size bands: up to 125cc, 126 to 500cc and over 500cc. Panel A shows the share of motorcyclist casualties in each band. Leicestershire has 44% over 500cc against 38% in the rest of Great Britain outside London and 12% in London, where about 80% are on bikes up to 125cc. Panel B shows the adjusted KSI share in each band, which rises with engine size everywhere. Leicestershire, shown with 95% intervals, is well above riders outside London for bikes up to 125cc, about 48% against 37%, but almost the same for bikes over 500cc, about 58% against 57%. London is lowest in every band."
+#| fig-height: 3.5
+
+mc_cc <- casualties |> filter(road_user == "Motorcyclist", !is.na(cc_band))
+cc_mix <- mc_cc |> count(area, cc_band) |> group_by(area) |> mutate(p = n / sum(n)) |> ungroup()
+cc_share <- mc_cc |>
+  group_by(area, cc_band) |>
+  summarise(n = n(), x = sum(ksi_adj), .groups = "drop") |>
+  mutate(wilson(x, n))
+
+# Side-by-side positions within each band, set by hand so that the
+# Leicestershire interval sits exactly on its point
+offset <- c(Leicestershire = -0.2, `Rest of GB excl. London` = 0, London = 0.2)
+place <- function(df) mutate(df, xpos = as.numeric(cc_band) + offset[area])
+area_scales <- list(
+  scale_colour_manual(values = area_colours, breaks = names(area_colours), name = NULL),
+  scale_shape_manual(values = area_shapes, breaks = names(area_colours), name = NULL),
+  scale_x_continuous(breaks = 1:3, labels = levels(mc_cc$cc_band)),
+  scale_y_continuous(labels = percent, limits = c(0, 0.85), expand = expansion(mult = c(0, 0.02))),
+  theme(panel.grid.major.x = element_blank())
+)
+
+p_mix <- ggplot(place(cc_mix), aes(xpos, p, colour = area, shape = area)) +
+  geom_point(size = 2.6, stroke = 1) +
+  area_scales +
+  labs(subtitle = "A. Share of motorcyclist casualties", x = NULL, y = NULL)
+
+p_cc_share <- ggplot(place(cc_share), aes(xpos, p, colour = area, shape = area)) +
+  geom_linerange(data = place(filter(cc_share, area == "Leicestershire")), aes(ymin = lo, ymax = hi),
+                 linewidth = 0.8, show.legend = FALSE) +
+  geom_point(size = 2.6, stroke = 1) +
+  area_scales +
+  labs(subtitle = "B. Adjusted KSI share (Leicestershire with 95% interval)", x = NULL, y = NULL)
+
+p_mix + p_cc_share +
+  plot_layout(guides = "collect") +
+  plot_annotation(title = "Leicestershire's riders are hurt more severely than riders outside London mainly on small bikes",
+                  caption = paste(source_note, "Electric and unknown-size motorcycles omitted."))
+```
+
+```{r}
+#| label: engine-numbers
+mix_val <- function(a, b = "Over 500cc") cc_mix$p[cc_mix$area == a & cc_mix$cc_band == b]
+share_val <- function(a, b) cc_share$p[cc_share$area == a & cc_share$cc_band == b]
+
+# Indirect standardisation: rates outside London by engine size and setting,
+# applied to Leicestershire's own riders
+rates <- mc_cc |>
+  filter(area == "Rest of GB excl. London", !is.na(setting)) |>
+  group_by(cc_band, setting) |>
+  summarise(rate = mean(ksi_adj), .groups = "drop")
+leics_riders <- mc_cc |>
+  filter(leics, !is.na(setting)) |>
+  left_join(rates, by = c("cc_band", "setting"))
+observed <- mean(leics_riders$ksi_adj)
+expected <- mean(leics_riders$rate)
+benchmark <- mean(mc_cc$ksi_adj[mc_cc$area == "Rest of GB excl. London"])
+explained <- (expected - benchmark) / (observed - benchmark)
+rural_riders <- mc_cc |> filter(!is.na(setting)) |> group_by(area) |>
+  summarise(rural = mean(setting == "Rural")) |> deframe()
+```
+
+@fig-engine checks the text-derived explanation against the structured engine-size field. `r pct(mix_val("Leicestershire"))` of Leicestershire's motorcyclist casualties were on machines over 500cc, against `r pct(mix_val("Rest of GB excl. London"))` elsewhere outside London and `r pct(mix_val("London"))` in London (panel A), and `r pct(rural_riders[["Leicestershire"]])` were on rural roads, against `r pct(rural_riders[["Rest of GB excl. London"]])` outside London. Larger machines have higher KSI shares everywhere (panel B). If Leicestershire's riders had the KSI shares of riders outside London on the same size of bike and type of road, `r pct(expected, 0.1)` would have been KSI, against `r pct(observed, 0.1)` observed and `r pct(benchmark, 0.1)` for riders outside London overall, so bike size and road setting account for only about `r pct(explained, 5)` of that gap. The excess is concentrated among riders of machines up to 125cc (`r pct(share_val("Leicestershire", "Up to 125cc"))` against `r pct(share_val("Rest of GB excl. London", "Up to 125cc"))`), a group that includes learners, whereas on machines over 500cc Leicestershire's riders were hurt about as severely as riders elsewhere (`r pct(share_val("Leicestershire", "Over 500cc"))` against `r pct(share_val("Rest of GB excl. London", "Over 500cc"))`). Because the standardisation already compares like with like on bike size and road setting, the small-bike excess must come from something these data do not record, such as rider age and experience or the roads ridden within each setting. The text and engine-size evidence therefore explains why Leicestershire's riders look extreme against a London-dominated national average, but not the smaller gap that remains against comparable areas.
+
+# Design justification
+
+The design keeps CW1's rules. Shares are shown as dots and lines on common scales, which are judged more accurately than angles or areas [@cleveland1984]; proportions start at zero; and each colour of the Okabe–Ito palette [@okabe2008] has one meaning, with blue for Leicestershire, grey for comparisons and orange for KSI. Titles state the finding, and grey context and direct labels keep attention on the data of interest.
+
+The new figure types needed new choices. The time series puts noisy monthly dots behind smoothed lines, so readers see both the variation and the trend, and labels the recording change on the chart itself, because it is essential to reading the series. Annual bars would have hidden when the switch happened, and a seasonal decomposition would have added panels that this question does not need. @fig-gap is a forest plot because its message is a sequence of estimates, each with an interval. The maps use hexagons rather than districts because district averages hide the urban–rural contrast inside large districts such as Charnwood. They use single-hue sequential palettes from the `colorspace` package, which avoid the false boundaries of rainbow scales, and counts use a logarithmic scale because they span more than two orders of magnitude. Single-hue palettes also survive greyscale printing, and in @fig-engine the areas differ by shape as well as colour, so the figure can be read without colour vision. The static map aggregates to hexagons because `r format(nrow(leics_points), big.mark = ",")` overlapping points would hide density in Leicester; the interactive map, where readers can zoom, shows individual collisions.
+
+For the text I rejected a word cloud. A word cloud encodes frequency by font size, which readers judge poorly and which favours long words, and it cannot show two comparisons at once. The scatter of weighted log odds uses position for both comparisons and font weight for word type; frequency is used as a filter rather than an encoding. The interactive map adds filtering and details on demand where static small multiples would need dozens of panels. Its popups give month and year rather than exact dates and times, so that individual fatal collisions are harder to identify.
+
+# Critical reflection {#sec-reflection}
+
+**Uncertainty.** The intervals capture sampling variation only. They ignore uncertainty in DfT's severity adjustment, which matters most for Leicestershire's data before 2024, and the regression intervals ignore clustering by police force. Small groups, such as Leicestershire's riders on 126–500cc machines, have wide intervals and are interpreted cautiously. In @fig-text, weighted log odds grow with word frequency on both axes, which inflates the correlation; the share of words pointing the same way is the more robust summary.
+
+**Data quality and bias.** STATS19 contains only collisions reported to police, and some injuries, notably in single-vehicle cycle collisions, are rarely reported [@dftquality2025]. Under-reporting also biases shares: where slight injuries go unreported more often, for some places or road users, KSI shares are overstated. Make/model text is missing in a non-random way: absent for Leicestershire in 2021, more complete in London, and redacted for rare models. The London comparison shows how the choice of benchmark can create or remove an apparent outlier; a fairer benchmark would be forces with similar road networks.
+
+**Limits to interpretation.** Without traffic data, nothing here measures risk per journey. Leicestershire's riders may be hurt more severely because they ride larger bikes on faster roads, not because the county's roads are more dangerous per mile. The associations are not causal, and area-level patterns do not describe individual riders (the ecological fallacy).
+
+**Accessibility.** Every static figure has alt text, uses a colour-blind-safe palette and repeats key distinctions with shape, labels or line type. The Leaflet map works with a mouse, but its markers are not keyboard-navigable or screen-reader friendly, which falls short of the Web Content Accessibility Guidelines (WCAG 2.2); @fig-map and the text give the same evidence in static form.
+
+**Ethics.** The data are anonymised and openly published, but a point map of fatal collisions concerns real bereavements. The interactive map therefore shows month and year only, and the report discusses no individual collision.
+
+**Reproducibility.** The report renders from the raw DfT and ONS files with one script shared by the report and the interactive map, fixed random seeds and recorded package versions. It still depends on DfT keeping its download links and on package versions behaving the same; locking versions with a tool such as `renv` would make it more robust.
+
+**Improvements.** The most valuable next steps are exposure data, such as DfT traffic counts and motorcycle mileage, to estimate risk; a multilevel model with police-force effects; more years to narrow intervals; matching collisions to the road network to analyse specific routes; and testing how sensitive the map is to hexagon size.
+
+# Conclusion
+
+Leicestershire's higher collision severity is persistent. It held in every year from 2021 to 2025 and through the county's 2024 change of recording system, which on its own would have suggested a false rise. About half of the gap with the rest of GB reflects London's unusual, low-speed collisions; the remainder, about `r pts(gap$est[4])` points, survives adjustment for road environment and road users. Within the county, collisions are most numerous in Leicester but most often severe outside the city, especially in the rural east and south. Motorcyclists show the same two-part pattern. Their summer, weekend and large-bike profile, visible in both the make/model text and the engine-size data, explains why they look extreme against national figures dominated by London's scooter riders. A smaller excess remains against comparable areas, concentrated among riders of small machines. Explaining that residual needs traffic exposure and rider data that STATS19 does not hold.
+
+# References {.unnumbered}
+
+::: {#refs}
+:::
+
+# Appendix: reproducing the analysis {.unnumbered}
+
+Open `CW2.Rproj` in RStudio and render `report.qmd` and `interactive_map.qmd` with Quarto. The STATS19 files and district boundaries are in `DATA/`; any missing STATS19 file is downloaded from DfT automatically. The static screenshot of the interactive map used in the PDF is made by `R/make_map_screenshot.R`. Full instructions are in `README.md`.
+
+# Appendix: Generative AI integrity form {.unnumbered}
+
+Student number: 259053393
+
+Date of submission: `r format(Sys.Date(), "%d/%m/%y")`
+
+- I acknowledge the use of Claude (Anthropic), <https://claude.com/claude-code>, to explore the dataset and suggest analytical questions that extend my CW1 report.
+- I acknowledge the use of Claude (Anthropic), <https://claude.com/claude-code>, to draft and edit the report text and keep it within the word limit, which I reviewed and revised.
+- I acknowledge the use of Claude (Anthropic), <https://claude.com/claude-code>, as an information source to find and check the references and to build the reference list.
+- I acknowledge the use of Claude (Anthropic), <https://claude.com/claude-code>, to explain the code, methods and results to me so that I could check them and prepare for the viva.
+
+Declaration
+
+**No content generated by AI technologies has been presented as my own work.**
+
+Signed with my student number to acknowledge that I agree to the declaration above.
+
+Student number: 259053393
+
+Dated: `r format(Sys.Date(), "%d/%m/%y")`
+
+# Appendix: computational environment {.unnumbered}
+
+```{r}
+#| label: session
+#| echo: true
+#| code-fold: false
+# sessionInfo() without the long BLAS/LAPACK library paths, so it fits the page
+info <- capture.output(sessionInfo())
+cat(info[!grepl("^(BLAS|LAPACK):", info)], sep = "\n")
+```
