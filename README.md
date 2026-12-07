@@ -1,4 +1,4 @@
-# GY7413 CW2 – Visual Analytics Project (student 259053393)
+# GY7413 CW2 – Visual Analytics Project 
 
 **When, Where and for Whom? Why injury road collisions in Leicestershire are more severe, 2021–2025**
 
